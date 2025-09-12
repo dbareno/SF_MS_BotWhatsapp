@@ -1,4 +1,9 @@
 node_modules
-.git
+npm-debug.log*
+logs
 .wwebjs_auth
-imagenes
+.wwebjs_cache
+.git
+.gitignore
+Dockerfile
+docker-compose*.yml

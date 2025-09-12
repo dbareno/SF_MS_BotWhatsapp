@@ -1,0 +1,23 @@
+version: "3.9"
+services:
+  ms-bot-whatsapp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: tu-registry/ms-bot-whatsapp:latest
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+    volumes:
+      - wwebjs_auth:/app/.wwebjs_auth
+      - wwebjs_cache:/app/.wwebjs_cache
+      - ./logs:/app/logs
+    stop_signal: SIGINT
+    stop_grace_period: 20s
+
+volumes:
+  wwebjs_auth:
+  wwebjs_cache:
