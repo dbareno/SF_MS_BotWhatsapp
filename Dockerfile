@@ -51,7 +51,8 @@ COPY . .
 
 # Usuario no root
 RUN useradd -r -m -d /app -s /usr/sbin/nologin app && \
-    mkdir -p /app/logs /app/.wwebjs_auth /app/.wwebjs_cache && \
+    mkdir -p /app/logs /app/.wwebjs_auth /app/.wwebjs_cache \
+             /app/imagenes && \
     chown -R app:app /app
 USER app
 
