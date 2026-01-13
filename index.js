@@ -1,6 +1,5 @@
 // index.js
 // API WhatsApp con whatsapp-web.js + Express
-
 const express = require('express');
 const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
@@ -8,210 +7,153 @@ const fs = require('fs');
 const path = require('path');
 
 const app = express();
+// Prioriza el puerto 3300 que es el asignado para smart factory
 const port = process.env.PORT ? Number(process.env.PORT) : 3300;
 app.use(express.json());
 
 let clientReady = false;
 
-// === Configuración del cliente WhatsApp ===
+// === Configuración de Rutas de Persistencia ===
 const AUTH_PATH = path.join(__dirname, '.wwebjs_auth');
 const CACHE_PATH = path.join(__dirname, '.wwebjs_cache');
 
+// === Inicialización del Cliente WhatsApp ===
 const client = new Client({
-  authStrategy: new LocalAuth({
-    dataPath: AUTH_PATH, // ruta explícita para evitar rarezas de ubicación
-  }),
-  puppeteer: {
-    headless: true, 
-    // executablePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", // <- opcional, fuerza Chrome instalado en Windows
-    args: [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage',
-      '--disable-gpu',
-      '--disable-features=site-per-process',
-      '--window-size=1280,800'
-    ]
-  },
-  takeoverOnConflict: true,
-  takeoverTimeoutMs: 15000
+    authStrategy: new LocalAuth({
+        dataPath: AUTH_PATH,
+    }),
+    puppeteer: {
+        headless: true,
+        // CLAVE: Usa la ruta de Chromium definida en el Dockerfile
+        executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+        args: [
+            '--no-sandbox',
+            '--disable-setuid-sandbox',
+            '--disable-dev-shm-usage',
+            '--disable-gpu',
+            '--disable-features=site-per-process',
+            '--window-size=1280,800'
+        ]
+    },
+    takeoverOnConflict: true,
+    takeoverTimeoutMs: 15000
 });
 
-// === Eventos útiles para diagnóstico ===
+// === Eventos del Cliente ===
 client.on('qr', (qr) => {
-  console.log('📱 Escanea este QR para vincular WhatsApp:');
-  qrcode.generate(qr, { small: true });
-});
-
-client.on('loading_screen', (percent, message) => {
-  console.log(`[LOAD] ${percent}% - ${message}`);
-});
-
-client.on('authenticated', () => {
-  console.log(`[${new Date().toLocaleString()}] 🔐 Autenticado (post-QR).`);
-});
-
-client.on('auth_failure', (msg) => {
-  console.error('❌ Fallo de autenticación:', msg);
-  console.error('Sugerencia: borra .wwebjs_auth y .wwebjs_cache y vuelve a escanear.');
+    console.log('📱 Escanea este QR para vincular WhatsApp:');
+    qrcode.generate(qr, { small: true });
 });
 
 client.on('ready', () => {
-  console.log(`[${new Date().toLocaleString()}] ✅ Cliente de WhatsApp listo y conectado.`);
-  clientReady = true;
+    console.log(`[${new Date().toLocaleString()}] ✅ Cliente listo en puerto ${port}.`);
+    clientReady = true;
 });
 
-client.on('change_state', state => {
-  console.log('📶 Estado del cliente:', state);
+client.on('auth_failure', (msg) => {
+    console.error('❌ Fallo de autenticación:', msg);
 });
 
 client.on('disconnected', (reason) => {
-  console.warn('⚠️ Cliente desconectado:', reason);
-  clientReady = false;
-  // Reintento básico con retardo
-  setTimeout(() => {
-    console.log('↻ Re-inicializando cliente…');
-    client.initialize().catch(console.error);
-  }, 5000);
+    console.warn('⚠️ Cliente desconectado:', reason);
+    clientReady = false;
+    setTimeout(() => {
+        console.log('↻ Re-inicializando cliente…');
+        client.initialize().catch(console.error);
+    }, 5000);
 });
 
-// === Inicialización con watchdog de arranque ===
+// === Watchdog de Arranque ===
 function armStartupWatchdog(ms = 120000) {
-  const start = Date.now();
-  const timer = setInterval(async () => {
-    if (clientReady) { clearInterval(timer); return; }
-    const elapsed = Date.now() - start;
-    let state = 'UNKNOWN';
-    try { state = await client.getState(); } catch { /* ignore */ }
-    console.log(`[INFO] ${Math.round(elapsed / 1000)}s sin READY. state=${state}`);
-    if (elapsed > ms) {
-      console.warn('[INFO] Timeout de arranque alcanzado. Reiniciando cliente…');
-      try { await client.destroy(); } catch {}
-      client.initialize().catch(console.error);
-      clearInterval(timer);
-      armStartupWatchdog(ms); // rearma tras reinicio
-    }
-  }, 5000);
+    const start = Date.now();
+    const timer = setInterval(async () => {
+        if (clientReady) { clearInterval(timer); return; }
+        const elapsed = Date.now() - start;
+        if (elapsed > ms) {
+            console.warn('[INFO] Timeout de arranque. Reiniciando...');
+            try { await client.destroy(); } catch {}
+            client.initialize().catch(console.error);
+            clearInterval(timer);
+        }
+    }, 10000);
 }
 
+// Iniciar cliente
 client.initialize()
-  .then(() => armStartupWatchdog())
-  .catch(err => console.error('❌ Error al inicializar el cliente:', err));
+    .then(() => armStartupWatchdog())
+    .catch(err => console.error('❌ Error inicial:', err));
 
-// === Watchdog operativo (ping cada 60s) ===
-setInterval(async () => {
-  if (!clientReady) return;
-  try {
-    await client.getWWebVersion(); // llamada liviana que falla si se colgó
-  } catch (e) {
-    console.warn('[INFO] Ping falló, reiniciando cliente…', e?.message);
-    clientReady = false;
-    try { await client.destroy(); } catch {}
-    client.initialize().catch(console.error);
-  }
-}, 60000);
+// === Endpoints API ===
 
-// =====================
-// Endpoints HTTP (API)
-// =====================
-
+// Healthcheck para el Docker Healthcheck
 app.get('/api/health', async (req, res) => {
-  let state = 'UNKNOWN';
-  try { state = await client.getState(); } catch {}
-  res.json({ clientReady, state, time: new Date().toISOString() });
+    let state = 'UNKNOWN';
+    try { state = await client.getState(); } catch {}
+    res.json({ status: 'UP', clientReady, state, port });
 });
 
+// Envío de Mensajes
 app.post('/api/mensaje', async (req, res) => {
-  if (!clientReady) {
-    return res.status(503).send('Cliente de WhatsApp aún no está listo, intenta nuevamente en unos segundos.');
-  }
-
-  const { grupo, numero, mensaje, urlArchivo, rutaArchivoLocal } = req.body;
-
-  if (!grupo && !numero) {
-    return res.status(400).send("Debes especificar 'grupo' o 'numero' en el cuerpo del POST");
-  }
-
-  try {
-    let targetId = null;
-
-    if (grupo) {
-      const chats = await client.getChats();
-      const targetGroup = chats.find(chat => chat.isGroup && chat.name === grupo);
-      if (!targetGroup) {
-        return res.status(404).send(`Grupo '${grupo}' no encontrado`);
-      }
-      targetId = targetGroup.id._serialized;
-    } else if (numero) {
-      const numeroLimpio = String(numero).replace(/\D/g, '');
-      if (!numeroLimpio) {
-        return res.status(400).send("El campo 'numero' no contiene dígitos válidos");
-      }
-      targetId = `${numeroLimpio}@c.us`;
+    if (!clientReady) {
+        return res.status(503).send('El cliente no está listo.');
     }
 
-    // Envío de adjuntos o texto
-    if (rutaArchivoLocal) {
-      console.log(`➡️ Enviando archivo local: ${rutaArchivoLocal}`);
-      const exists = fs.existsSync(rutaArchivoLocal);
-      if (!exists) return res.status(400).send('La ruta de archivo local no existe.');
-      const media = MessageMedia.fromFilePath(rutaArchivoLocal);
-      await client.sendMessage(targetId, media, { caption: mensaje ?? '' });
-      return res.send('✅ Archivo local enviado correctamente.');
+    const { grupo, numero, mensaje, urlArchivo, rutaArchivoLocal } = req.body;
+
+    try {
+        let targetId = null;
+
+        if (grupo) {
+            const chats = await client.getChats();
+            const targetGroup = chats.find(chat => chat.isGroup && chat.name === grupo);
+            if (!targetGroup) return res.status(404).send('Grupo no encontrado');
+            targetId = targetGroup.id._serialized;
+        } else if (numero) {
+            targetId = `${String(numero).replace(/\D/g, '')}@c.us`;
+        }
+
+        if (!targetId) return res.status(400).send('Falta destinatario.');
+
+        // Gestión de archivos
+        if (rutaArchivoLocal && fs.existsSync(rutaArchivoLocal)) {
+            const media = MessageMedia.fromFilePath(rutaArchivoLocal);
+            await client.sendMessage(targetId, media, { caption: mensaje ?? '' });
+        } else if (urlArchivo) {
+            const media = await MessageMedia.fromUrl(urlArchivo);
+            await client.sendMessage(targetId, media, { caption: mensaje ?? '' });
+        } else if (mensaje) {
+            await client.sendMessage(targetId, mensaje);
+        }
+
+        res.send('✅ Enviado correctamente.');
+    } catch (error) {
+        console.error('❌ Error en envío:', error);
+        res.status(500).send('Error interno.');
     }
-
-    if (urlArchivo) {
-      console.log(`➡️ Enviando archivo desde URL: ${urlArchivo}`);
-      const media = await MessageMedia.fromUrl(urlArchivo);
-      await client.sendMessage(targetId, media, { caption: mensaje ?? '' });
-      return res.send('✅ Archivo enviado correctamente desde URL.');
-    }
-
-    if (mensaje) {
-      await client.sendMessage(targetId, mensaje);
-      return res.send('✅ Mensaje enviado correctamente.');
-    }
-
-    return res.status(400).send("Debes proporcionar un 'mensaje', 'urlArchivo' o 'rutaArchivoLocal' para enviar.");
-
-  } catch (error) {
-    console.error('❌ Error al enviar mensaje o archivo:', error);
-    return res.status(500).send('Error interno del servidor al enviar el mensaje.');
-  }
 });
 
+// Resetear Sesión
 app.post('/api/reset-session', async (req, res) => {
-  try {
-    // Cerrar cliente si está vivo
-    try { await client.destroy(); } catch {}
-    // Borrar credenciales y cache
-    fs.rmSync(AUTH_PATH, { recursive: true, force: true });
-    fs.rmSync(CACHE_PATH, { recursive: true, force: true });
-
-    // Re-inicializar para forzar nuevo QR
-    clientReady = false;
-    client.initialize().catch(console.error);
-
-    res.send('✅ Sesión eliminada. Se forzará nuevo QR en la consola.');
-  } catch (error) {
-    console.error('❌ Error al eliminar sesión:', error);
-    res.status(500).send('Error al eliminar sesión.');
-  }
+    try {
+        await client.destroy();
+        fs.rmSync(AUTH_PATH, { recursive: true, force: true });
+        fs.rmSync(CACHE_PATH, { recursive: true, force: true });
+        clientReady = false;
+        client.initialize().catch(console.error);
+        res.send('✅ Sesión eliminada. Generando nuevo QR...');
+    } catch (error) {
+        res.status(500).send('Error al resetear.');
+    }
 });
 
-// === Arranque del servidor HTTP ===
-app.listen(port, '0.0.0.0')
-  .on('listening', () => {
-    console.log(`[${new Date().toLocaleString()}] 🚀 API de WhatsApp escuchando en el puerto ${port} en todas las interfaces.`);
-  })
-  .on('error', (err) => {
-    console.error('❌ Error al abrir el puerto:', err);
-    process.exitCode = 1;
-  });
+// === Arranque Servidor ===
+app.listen(port, '0.0.0.0', () => {
+    console.log(`[${new Date().toLocaleString()}] 🚀 API escuchando en http://localhost:${port}`);
+});
 
-// === Cierre ordenado ===
+// Cierre Limpio
 process.on('SIGINT', async () => {
-  console.log('\n👋 Cerrando…');
-  try { await client.destroy(); } catch {}
-  process.exit(0);
+    console.log('\n👋 Apagando...');
+    try { await client.destroy(); } catch {}
+    process.exit(0);
 });
