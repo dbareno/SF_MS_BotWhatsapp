@@ -5,7 +5,7 @@
 $ErrorActionPreference = "Stop"
 
 # 1) Ruta del proyecto: carpeta que contiene docker-compose.yml
-$ProjectDir = "C:\Users\dibareno\Documents\GitHub\MS_BotWhatsapp"
+$ProjectDir = "C:\Users\smartapps\Documents\GitHub\MS_BotWhatsapp"
 
 # 2) Cambiar al directorio del proyecto
 Set-Location $ProjectDir

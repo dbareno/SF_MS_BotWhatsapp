@@ -4,7 +4,7 @@
 $ErrorActionPreference = "Stop"
 
 # Ruta del proyecto
-$ProjectDir = "C:\Users\dibareno\Documents\GitHub\MS_BotWhatsapp"
+$ProjectDir = "C:\Users\smartapps\Documents\GitHub\MS_BotWhatsapp"
 Set-Location $ProjectDir
 
 Write-Host "[INFO] Actualizando dependencias en el host..."
