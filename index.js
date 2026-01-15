@@ -71,14 +71,65 @@ function armStartupWatchdog(ms = 120000) {
         const elapsed = Date.now() - start;
         if (elapsed > ms) {
             console.warn('[INFO] Timeout de arranque. Reiniciando...');
-            try { await client.destroy(); } catch {}
+            try { await client.destroy(); } catch { }
             client.initialize().catch(console.error);
             clearInterval(timer);
         }
     }, 10000);
 }
 
+// === Helper: Limpieza de Lock de Chromium ===
+// Al usar Docker con volúmenes persistentes, si el contenedor no se cierra limpiamente,
+// Chromium puede dejar un archivo 'SingletonLock' que impide el arranque.
+// === Helper: Limpieza de Lock de Chromium ===
+// Al usar Docker con volúmenes persistentes, si el contenedor no se cierra limpiamente,
+// Chromium puede dejar un archivo 'SingletonLock' que impide el arranque.
+function removeSessionLock() {
+    console.log(`[INFO] Buscando 'SingletonLock' en ${AUTH_PATH} ...`);
+
+    if (!fs.existsSync(AUTH_PATH)) {
+        console.log('[INFO] AUTH_PATH no existe aun. Nada que limpiar.');
+        return;
+    }
+
+    // Recursive search
+    function findAndDeleteLock(dir) {
+        try {
+            const files = fs.readdirSync(dir);
+            for (const file of files) {
+                const fullPath = path.join(dir, file);
+
+                // Ignorar si hay problemas de permisos o enlaces rotos
+                let stat;
+                try {
+                    stat = fs.lstatSync(fullPath);
+                } catch (e) {
+                    continue;
+                }
+
+                if (stat.isDirectory()) {
+                    findAndDeleteLock(fullPath);
+                } else if (file === 'SingletonLock') {
+                    console.log(`[INFO] Eliminando Lock encontrado en: ${fullPath}`);
+                    try {
+                        fs.unlinkSync(fullPath);
+                        console.log('[OK] SingletonLock eliminado.');
+                    } catch (err) {
+                        console.error(`[WARN] No se pudo eliminar ${fullPath}:`, err);
+                    }
+                }
+            }
+        } catch (err) {
+            console.error(`[WARN] Error explorando directorios en ${dir}:`, err);
+        }
+    }
+
+    findAndDeleteLock(AUTH_PATH);
+}
+
 // Iniciar cliente
+removeSessionLock(); // Limpieza previa al arranque
+
 client.initialize()
     .then(() => armStartupWatchdog())
     .catch(err => console.error('❌ Error inicial:', err));
@@ -88,7 +139,7 @@ client.initialize()
 // Healthcheck para el Docker Healthcheck
 app.get('/api/health', async (req, res) => {
     let state = 'UNKNOWN';
-    try { state = await client.getState(); } catch {}
+    try { state = await client.getState(); } catch { }
     res.json({ status: 'UP', clientReady, state, port });
 });
 
@@ -154,6 +205,6 @@ app.listen(port, '0.0.0.0', () => {
 // Cierre Limpio
 process.on('SIGINT', async () => {
     console.log('\n👋 Apagando...');
-    try { await client.destroy(); } catch {}
+    try { await client.destroy(); } catch { }
     process.exit(0);
 });
