@@ -2,7 +2,8 @@
 FROM node:20-bookworm-slim
 
 # Evitar diálogos interactivos durante la instalación
-ENV DEBIAN_FRONTEND=noninteractive
+ENV DEBIAN_FRONTEND=noninteractive \
+    DBUS_SESSION_BUS_ADDRESS=/dev/null
 
 # 1. Instalar Chromium y todas las dependencias de sistema necesarias
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -40,6 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libvulkan1 \
     wget \
     xdg-utils \
+    git \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. Configuración de Puppeteer para usar el Chromium del sistema
@@ -53,7 +55,7 @@ WORKDIR /app
 # 3. Instalación de dependencias de Node
 # Copiamos solo los archivos de paquetes primero para aprovechar la caché de Docker
 COPY package.json package-lock.json* ./
-RUN npm i -g npm@latest && npm ci --only=production
+RUN npm i -g npm@latest && npm install --only=production
 
 # 4. Copiar el resto del código
 COPY . .
