@@ -10,7 +10,8 @@ Set-Location $ProjectDir
 Write-Host "[INFO] Actualizando dependencias en el host..."
 
 # Instalar últimas versiones
-npm i whatsapp-web.js@latest puppeteer@latest
+# Instalar dependencias respetando el package.json (incluyendo github:...)
+npm install
 
 # Regenerar node_modules a partir del nuevo package-lock.json
 npm ci
