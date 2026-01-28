@@ -18,10 +18,12 @@ const AUTH_PATH = path.join(__dirname, '.wwebjs_auth');
 const CACHE_PATH = path.join(__dirname, '.wwebjs_cache');
 
 // === Inicialización del Cliente WhatsApp ===
+// === Inicialización del Cliente WhatsApp ===
 const client = new Client({
     authStrategy: new LocalAuth({
         dataPath: AUTH_PATH,
     }),
+    // Fix para 'markedUnread' y cambios recientes de WhatsApp Web
     puppeteer: {
         headless: true,
         // CLAVE: Usa la ruta de Chromium definida en el Dockerfile
@@ -31,7 +33,12 @@ const client = new Client({
             '--disable-setuid-sandbox',
             '--disable-dev-shm-usage',
             '--disable-gpu',
-            '--disable-features=site-per-process',
+            '--disable-features=IsolateOrigins,site-per-process',
+            '--disable-extensions',
+            '--disable-accelerated-2d-canvas',
+            '--no-zygote',
+            '--disable-software-rasterizer',
+            '--disable-web-security',
             '--window-size=1280,800'
         ]
     },
@@ -40,6 +47,40 @@ const client = new Client({
 });
 
 // === Eventos del Cliente ===
+client.on('remote_session_saved', () => {
+    console.log('💾 Datos de sesión guardados correctamente.');
+});
+
+client.on('message_create', (msg) => {
+    if (!clientReady) console.log('📨 Mensaje detectado antes de estar Ready:', msg.id._serialized);
+});
+client.on('loading_screen', (percent, message) => {
+    console.log(`[LOADING] Carga: ${percent}% - ${message}`);
+});
+
+client.on('authenticated', () => {
+    console.log('✅ Autenticado correctamente. Esperando sincronización de chats...');
+
+    let checkInternalState = setInterval(async () => {
+        if (clientReady) { clearInterval(checkInternalState); return; }
+        try {
+            const isReady = await client.pupPage.evaluate(() => {
+                const hasStore = window.Store && window.Store.Chat && (window.Store.Chat.models || window.Store.Chat.getModelsArray);
+                const isConnected = (window.Store && window.Store.AppState && window.Store.AppState.state === 'CONNECTED') ||
+                    (window.WWebJS && window.WWebJS.instance && window.WWebJS.instance.state === 'CONNECTED');
+                return hasStore && isConnected;
+            });
+
+            if (isReady) {
+                console.log('🚀 [PATCH] Sincronización completa detectada. API lista.');
+                clientReady = true;
+                clearInterval(checkInternalState);
+            }
+        } catch (e) { }
+    }, 5000);
+    setTimeout(() => clearInterval(checkInternalState), 180000);
+});
+
 client.on('qr', (qr) => {
     console.log('📱 Escanea este QR para vincular WhatsApp:');
     qrcode.generate(qr, { small: true });
@@ -63,8 +104,12 @@ client.on('disconnected', (reason) => {
     }, 5000);
 });
 
+client.on('change_state', state => {
+    console.log('🔄 Cambio de estado:', state);
+});
+
 // === Watchdog de Arranque ===
-function armStartupWatchdog(ms = 120000) {
+function armStartupWatchdog(ms = 300000) {
     const start = Date.now();
     const timer = setInterval(async () => {
         if (clientReady) { clearInterval(timer); return; }
@@ -145,7 +190,10 @@ app.get('/api/health', async (req, res) => {
 
 // Envío de Mensajes
 app.post('/api/mensaje', async (req, res) => {
+    console.log(`[${new Date().toLocaleString()}] 📩 Petición recibida:`, req.body);
+
     if (!clientReady) {
+        console.warn('⚠️ Intento de envío pero el cliente no está listo.');
         return res.status(503).send('El cliente no está listo.');
     }
 
@@ -155,10 +203,21 @@ app.post('/api/mensaje', async (req, res) => {
         let targetId = null;
 
         if (grupo) {
-            const chats = await client.getChats();
-            const targetGroup = chats.find(chat => chat.isGroup && chat.name === grupo);
-            if (!targetGroup) return res.status(404).send('Grupo no encontrado');
-            targetId = targetGroup.id._serialized;
+            console.log(`[INFO] Buscando ID para el grupo: ${grupo}...`);
+            targetId = await client.pupPage.evaluate((groupName) => {
+                if (!window.Store || !window.Store.Chat) return null;
+                // Intenta varias formas de obtener los modelos por cambios de versión
+                const models = window.Store.Chat.models ||
+                    (typeof window.Store.Chat.getModelsArray === 'function' ? window.Store.Chat.getModelsArray() : []);
+
+                const chat = models.find(c => (c.name === groupName || (c.formattedName === groupName)) && (c.isGroup || c.id.server === 'g.us'));
+                return chat ? chat.id._serialized : null;
+            }, grupo);
+
+            if (!targetId) {
+                console.warn(`[WARN] Grupo '${grupo}' no encontrado. Asegúrate que el bot sea miembro.`);
+                return res.status(404).send('Grupo no encontrado');
+            }
         } else if (numero) {
             targetId = `${String(numero).replace(/\D/g, '')}@c.us`;
         }
@@ -168,12 +227,12 @@ app.post('/api/mensaje', async (req, res) => {
         // Gestión de archivos
         if (rutaArchivoLocal && fs.existsSync(rutaArchivoLocal)) {
             const media = MessageMedia.fromFilePath(rutaArchivoLocal);
-            await client.sendMessage(targetId, media, { caption: mensaje ?? '' });
+            await client.sendMessage(targetId, media, { caption: mensaje ?? '', sendSeen: false });
         } else if (urlArchivo) {
             const media = await MessageMedia.fromUrl(urlArchivo);
-            await client.sendMessage(targetId, media, { caption: mensaje ?? '' });
+            await client.sendMessage(targetId, media, { caption: mensaje ?? '', sendSeen: false });
         } else if (mensaje) {
-            await client.sendMessage(targetId, mensaje);
+            await client.sendMessage(targetId, mensaje, { sendSeen: false });
         }
 
         res.send('✅ Enviado correctamente.');
